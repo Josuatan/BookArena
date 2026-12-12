@@ -1,14 +1,19 @@
 <?php
-// Konfigurasi koneksi database — default XAMPP: user "root", tanpa password.
-const DB_HOST = '127.0.0.1';
-const DB_NAME = 'bookarena';
-const DB_USER = 'root';
-const DB_PASS = '';
+// =====================================================================
+//  Konfigurasi koneksi database.
+//  XAMPP (lokal)   : biarkan default di bawah ini.
+//  Hosting gratis  : isi dengan data dari panel hosting (menu MySQL Databases),
+//                    misalnya DB_HOST = 'sql123.infinityfree.com'.
+// =====================================================================
+const DB_HOST = 'sql311.infinityfree.com';
+const DB_NAME = 'if0_43680723_bookArena';
+const DB_USER = 'if0_43680723';
+const DB_PASS = 'Zw180807';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
-function db(): PDO {
+function db() {
     static $pdo = null;
     if ($pdo === null) {
         $pdo = new PDO(
@@ -24,33 +29,38 @@ function db(): PDO {
     return $pdo;
 }
 
-function respond($data, int $status = 200): never {
+function respond($data, $status = 200) {
     http_response_code($status);
     echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
 
-function fail(string $message, int $status = 400): never {
+function fail($message, $status = 400) {
     respond(['error' => $message], $status);
 }
 
-function require_method(string $method): void {
+function require_method($method) {
     if ($_SERVER['REQUEST_METHOD'] !== $method) fail('Metode tidak diizinkan.', 405);
 }
 
 // Token browser (32 hex) dikirim frontend lewat header X-Client-Token.
-function client_token(): string {
+function client_token() {
     $t = $_SERVER['HTTP_X_CLIENT_TOKEN'] ?? '';
     if (!preg_match('/^[a-f0-9]{32}$/', $t)) fail('Token klien tidak valid.', 401);
     return $t;
 }
 
-function json_body(): array {
+function json_body() {
     $d = json_decode(file_get_contents('php://input'), true);
     return is_array($d) ? $d : [];
 }
 
-function booking_from_row(array $r): array {
+// Waktu Jakarta (WIB), tidak bergantung pada zona waktu server hosting.
+function now_wib() {
+    return new DateTime('now', new DateTimeZone('Asia/Jakarta'));
+}
+
+function booking_from_row($r) {
     return [
         'id'        => $r['id'],
         'venueId'   => $r['venue_id'],
@@ -64,8 +74,12 @@ function booking_from_row(array $r): array {
     ];
 }
 
+// Kolom booking dengan nama alias yang dipakai booking_from_row().
+const BOOKING_COLUMNS = 'id, venue_id, customer_name AS name, play_date AS date, start_hour AS start,
+                         duration_hours AS duration, total, status, created_at';
+
 // Tangkap error tak terduga agar tidak membocorkan detail server.
-set_exception_handler(function (Throwable $e) {
+set_exception_handler(function ($e) {
     error_log('[BookArena] ' . $e->getMessage());
-    fail('Terjadi kesalahan pada server. Pastikan MySQL di XAMPP sudah menyala.', 500);
+    fail('Terjadi kesalahan pada server. Pastikan database sudah di-import dan config.php benar.', 500);
 });
