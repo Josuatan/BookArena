@@ -1,4 +1,4 @@
-/* BookArena — JavaScript murni. Reservasi ini simulasi lokal, tanpa backend. */
+/* BookArena — JavaScript murni. Data lapangan & booking diambil dari backend PHP + MySQL (folder api/). */
 'use strict';
 
 const ICONS = {
@@ -44,51 +44,55 @@ function jakartaHour() {
 function dateLabel(date) {
   return new Intl.DateTimeFormat('id-ID', {weekday:'short',day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Jakarta'}).format(new Date(`${date}T12:00:00+07:00`));
 }
-const VENUES = [
-  {id:'arena',name:'Arena Futsal Kemang',sport:'futsal',area:'Jakarta Selatan',district:'Kemang',rating:4.9,price:75000,peak:100000,promo:true,amenities:['Rumput sintetis','Indoor','Parkir'],image:'assets/futsal.png',images:['assets/futsal.png','assets/arena-2.png']},
-  {id:'rally',name:'Rally Badminton Club',sport:'badminton',area:'Jakarta Selatan',district:'Cilandak',rating:4.8,price:50000,peak:75000,promo:false,amenities:['Lantai vinyl','Indoor','Ruang ganti'],image:'assets/badminton.png',images:['assets/badminton.png','assets/rally-2.png']},
-  {id:'kickoff',name:'Kickoff Futsal Center',sport:'futsal',area:'Jakarta Barat',district:'Kebon Jeruk',rating:4.7,price:65000,peak:90000,promo:true,amenities:['Rumput sintetis','Indoor','Kantin'],image:'assets/kickoff-1.png',images:['assets/kickoff-1.png','assets/kickoff-2.png']},
-  {id:'smash',name:'Smash House Badminton',sport:'badminton',area:'Jakarta Barat',district:'Kembangan',rating:4.9,price:55000,peak:80000,promo:true,amenities:['Lantai vinyl','Indoor','Parkir'],image:'assets/smash-1.png',images:['assets/smash-1.png','assets/smash-2.png']},
-  {id:'extra',name:'Extra Time Futsal',sport:'futsal',area:'Jakarta Timur',district:'Duren Sawit',rating:4.8,price:60000,peak:85000,promo:false,amenities:['Rumput sintetis','Indoor','Ruang ganti'],image:'assets/extra-1.png',images:['assets/extra-1.png','assets/extra-2.png']},
-  {id:'shuttle',name:'Shuttle Space',sport:'badminton',area:'Jakarta Timur',district:'Rawamangun',rating:4.7,price:45000,peak:70000,promo:false,amenities:['Lantai vinyl','Indoor','Kantin'],image:'assets/shuttle-1.png',images:['assets/shuttle-1.png','assets/shuttle-2.png']}
-];
+let VENUES = [];            // diisi dari api/venues.php
 const HOURS = Array.from({length:14}, (_, i) => i + 8);
-const STORAGE_KEY = 'mainin.bookings.v1';
+const API = 'api/';
+const CLIENT_KEY = 'bookarena.client.v1';
 const FAVORITE_KEY = 'mainin.favorites.v1';
-let memoryBookings = [];
-let storageUnavailable = false;
+let bookingsCache = [];     // "Booking saya" milik browser ini (dari server)
+let occupiedCache = {};     // 'venueId|tanggal' -> [jam terisi] (dari server)
+let memoryToken = '';
 
-function validStoredBooking(item) {
-  return item && typeof item.id === 'string' && VENUES.some(v => v.id === item.venueId)
-    && typeof item.name === 'string' && item.name.length <= 80 && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
-    && !Number.isNaN(new Date(`${item.date}T12:00:00+07:00`).getTime())
-    && Number.isInteger(item.start) && item.start >= 8 && Number.isInteger(item.duration) && item.duration > 0
-    && item.start + item.duration <= 22 && Number.isFinite(item.total) && item.total >= 0
-    && ['active','cancelled'].includes(item.status);
-}
-function readBookings() {
-  if (storageUnavailable) return memoryBookings;
+// Pengenal browser (tanpa login) agar "Booking saya" hanya menampilkan booking milik sendiri.
+function clientToken() {
+  const make = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   try {
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-    memoryBookings = Array.isArray(stored) ? stored.filter(validStoredBooking) : [];
-  } catch { storageUnavailable = true; }
-  return memoryBookings;
+    let token = localStorage.getItem(CLIENT_KEY);
+    if (!/^[a-f0-9]{32}$/.test(token || '')) { token = make(); localStorage.setItem(CLIENT_KEY, token); }
+    return token;
+  } catch { return memoryToken ||= make(); }
 }
-function saveBookings(records) {
-  memoryBookings = records;
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); return true; }
-  catch { storageUnavailable = true; return false; }
+async function apiRequest(path, {method = 'GET', body} = {}) {
+  let response;
+  try {
+    response = await fetch(API + path, {
+      method,
+      headers: {'X-Client-Token': clientToken(), ...(body ? {'Content-Type':'application/json'} : {})},
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch { throw new Error('Tidak dapat terhubung ke server. Pastikan Apache dan MySQL di XAMPP sudah menyala.'); }
+  let data = null;
+  try { data = await response.json(); } catch { /* respons bukan JSON */ }
+  if (!response.ok) throw new Error(data?.error || 'Terjadi kesalahan pada server.');
+  return data;
 }
+const readBookings = () => bookingsCache;
+async function loadBookings() { bookingsCache = await apiRequest('bookings.php'); }
+async function loadOccupied(venueId, date) {
+  const data = await apiRequest(`schedule.php?venue=${encodeURIComponent(venueId)}&date=${encodeURIComponent(date)}`);
+  occupiedCache[`${venueId}|${date}`] = data.occupied;
+}
+
 let favorites = [];
-try { const stored = JSON.parse(localStorage.getItem(FAVORITE_KEY) || '[]'); if (Array.isArray(stored)) favorites = stored.filter(id => VENUES.some(v => v.id === id)); } catch { /* Favorit tetap dapat digunakan di sesi ini. */ }
+try { const stored = JSON.parse(localStorage.getItem(FAVORITE_KEY) || '[]'); if (Array.isArray(stored)) favorites = stored.filter(id => typeof id === 'string'); } catch { /* Favorit tetap dapat digunakan di sesi ini. */ }
 let filters = {area:'all',sport:'all',date:jakartaToday(),promo:false,sort:'recommended'};
 let selectedVenue = null;
 let toastTimer;
 
-// Slot hanya terisi jika ada booking aktif; waktu yang sudah berlalu ditandai Lewat.
-function slotStatus(venue, date, hour, records = readBookings()) {
+// Slot terisi = ada booking aktif di database; waktu yang sudah berlalu ditandai Lewat.
+function slotStatus(venue, date, hour) {
   if (date < jakartaToday() || (date === jakartaToday() && hour <= jakartaHour())) return 'passed';
-  if (records.some(b => b.status === 'active' && b.venueId === venue.id && b.date === date && hour >= b.start && hour < b.start + b.duration)) return 'occupied';
+  if ((occupiedCache[`${venue.id}|${date}`] || []).includes(hour)) return 'occupied';
   return 'available';
 }
 function calculatePrice(venue, start, duration) {
@@ -274,7 +278,7 @@ function clearErrors() {
   ['customer-name','start-time','duration'].forEach(id => { $(`#${id}`).removeAttribute('aria-invalid'); });
   $('#booking-error').hidden = true;
 }
-function openBooking(id) {
+async function openBooking(id) {
   selectedVenue = VENUES.find(v => v.id === id);
   if (!selectedVenue) return;
   const v = selectedVenue;
@@ -287,6 +291,8 @@ function openBooking(id) {
   $('#booking-date').value = filters.date >= jakartaToday() ? filters.date : jakartaToday();
   $('#duration').value = '1';
   clearErrors();
+  try { await loadOccupied(v.id, $('#booking-date').value); }
+  catch (error) { showToast(error.message); return; }
   renderSchedule();
   $('#booking-dialog').showModal();
   initializeGalleries();
@@ -310,6 +316,12 @@ function renderSchedule(preferredStart) {
     return `<tr data-hour="${h}"><td>${status === 'available' ? `<button class="time-button" type="button" data-time="${h}" aria-label="Pilih jam ${clockLabel(h)}">${clockLabel(h)}–${clockLabel(h+1)}</button>` : `${clockLabel(h)}–${clockLabel(h+1)}`}</td><td><span class="status ${status === 'available' ? 'available' : 'occupied'}">${status === 'available' ? 'Kosong' : status === 'passed' ? 'Lewat' : 'Terisi'}</span></td><td>${rupiah(hourlyPrice)}</td></tr>`;
   }).join('');
   updateSummary();
+}
+async function refreshSchedule(preferredStart) {
+  if (!selectedVenue) return;
+  try { await loadOccupied(selectedVenue.id, $('#booking-date').value); }
+  catch (error) { showToast(error.message); }
+  renderSchedule(preferredStart);
 }
 function validDuration(value) { return Number.isInteger(value) && value > 0 && value <= 14; }
 function bookingIssue(date, start, duration, records = readBookings()) {
@@ -350,7 +362,7 @@ function fieldError(field, target, message) {
 }
 
 // Kriteria proyek: cegah submit, validasi lama main > 0, lalu confirm().
-$('#booking-form').addEventListener('submit', event => {
+$('#booking-form').addEventListener('submit', async event => {
   event.preventDefault();
   clearErrors();
   const name = $('#customer-name').value.trim();
@@ -367,17 +379,22 @@ $('#booking-form').addEventListener('submit', event => {
   const price = calculatePrice(selectedVenue, start, duration);
   const confirmed = window.confirm(`Total sewa untuk ${duration} jam: ${rupiah(price.total)}.\n\n${selectedVenue.name}\n${dateLabel(date)}, ${clockLabel(start)}–${clockLabel(start+duration)} WIB\nNama: ${name}\n${selectedVenue.promo ? 'Promo 10% sudah termasuk.\n' : ''}\nIni reservasi demo, tanpa pembayaran nyata. Lanjutkan?`);
   if (!confirmed) return;
-  // Baca ulang sebelum menyimpan, untuk mendeteksi reservasi dari tab lain.
-  const records = readBookings();
-  issue = bookingIssue(date, start, duration, records);
-  if (issue) { renderSchedule(); $('#booking-error').textContent = issue; $('#booking-error').hidden = false; $('#booking-error').focus(); return; }
-  const id = `MAIN-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-  const booking = {id,venueId:selectedVenue.id,name,date,start,duration,total:price.total,status:'active',createdAt:new Date().toISOString()};
-  const persisted = saveBookings([...records, booking]);
-  $('#booking-dialog').close();
-  renderOrders();
-  renderTicket(booking, persisted);
-  $('#success-dialog').showModal();
+  // Server memvalidasi ulang & menyimpan; slot yang direbut orang lain akan ditolak database.
+  const button = $('#booking-form .book-submit');
+  button.disabled = true;
+  try {
+    const booking = await apiRequest('book.php', {method:'POST', body:{venueId:selectedVenue.id, name, date, start, duration}});
+    bookingsCache = [...bookingsCache, booking];
+    $('#booking-dialog').close();
+    renderOrders();
+    renderTicket(booking, true);
+    $('#success-dialog').showModal();
+  } catch (error) {
+    await refreshSchedule();
+    $('#booking-error').textContent = error.message;
+    $('#booking-error').hidden = false;
+    $('#booking-error').focus();
+  } finally { button.disabled = false; }
 });
 
 function renderTicket(booking, persisted) {
@@ -451,7 +468,7 @@ $('#booking-date').addEventListener('change', () => {
     $('#booking-date').value = jakartaToday();
     showToast('Tanggal main tidak boleh sebelum hari ini.');
   }
-  renderSchedule();
+  refreshSchedule();
 });
 $('#start-time').addEventListener('change', () => { clearErrors(); updateSummary(); });
 $('#duration').addEventListener('input', () => { clearErrors(); updateSummary(); });
@@ -465,29 +482,40 @@ document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('c
   const rect = dialog.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
 }));
-$('#orders-button').addEventListener('click', () => { renderOrders(); $('#orders-dialog').showModal(); });
+$('#orders-button').addEventListener('click', async () => { try { await loadBookings(); } catch (error) { showToast(error.message); } renderOrders(); $('#orders-dialog').showModal(); });
 $('#view-orders').addEventListener('click', () => { $('#success-dialog').close(); renderOrders(); $('#orders-dialog').showModal(); });
-$('#orders-list').addEventListener('click', event => {
+$('#orders-list').addEventListener('click', async event => {
   if (event.target.closest('#empty-find-court')) { $('#orders-dialog').close(); scrollToVenues(); return; }
   const cancel = event.target.closest('[data-cancel]');
   if (!cancel) return;
   if (!window.confirm('Batalkan reservasi demo ini? Slot main akan tersedia kembali.')) return;
-  const records = readBookings().map(b => b.id === cancel.dataset.cancel ? {...b,status:'cancelled'} : b);
-  const persisted = saveBookings(records);
-  renderOrders();
-  if (selectedVenue) renderSchedule();
-  showToast(persisted ? 'Booking dibatalkan. Slot tersedia kembali.' : 'Booking dibatalkan untuk sesi ini. Penyimpanan browser tidak tersedia.');
-});
-window.addEventListener('storage', event => {
-  if (event.key === STORAGE_KEY) { renderOrders(); if ($('#booking-dialog').open) renderSchedule(); }
+  cancel.disabled = true;
+  try {
+    await apiRequest('cancel.php', {method:'POST', body:{id:cancel.dataset.cancel}});
+    await loadBookings();
+    renderOrders();
+    if (selectedVenue && $('#booking-dialog').open) refreshSchedule();
+    showToast('Booking dibatalkan. Slot tersedia kembali.');
+  } catch (error) { cancel.disabled = false; showToast(error.message); }
 });
 
 hydrateIcons();
 $('#search-date').min = jakartaToday();
 $('#search-date').value = filters.date;
 $('#copyright-year').textContent = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jakarta',year:'numeric'}).format(new Date());
-renderVenues();
-renderOrders();
+async function init() {
+  try {
+    VENUES = await apiRequest('venues.php');
+    favorites = favorites.filter(id => VENUES.some(v => v.id === id));
+    await loadBookings();
+  } catch (error) {
+    $('#results-count').textContent = 'Gagal memuat lapangan';
+    showToast(error.message);
+  }
+  renderVenues();
+  renderOrders();
+}
+init();
 updateActiveNavigation();
 if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
   document.body.classList.add('motion-enabled');
